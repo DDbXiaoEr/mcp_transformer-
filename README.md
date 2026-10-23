@@ -95,12 +95,13 @@ curl -s http://localhost:8081/__admin/status
 ```json
 {
   "servers": [
-    {"name": "listfiles", "status": "running"}
+    {"name": "listfiles", "status": "running", "restarts": 0}
   ]
 }
 ```
 
 `status` 取值：`running`（已连接）、`down`（进程退出、重连中）、`stopped`（已手动 stop）、`error`（启动失败）。
+`restarts` 为上游重启次数：自动重连成功、手动 `reload`、以及 `stop` 后再 `start` 均计入；首次启动不计。
 
 ### 控制
 

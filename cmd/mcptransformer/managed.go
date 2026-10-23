@@ -15,9 +15,11 @@ type managedServer struct {
 	cfg ServerConfig
 	ctx context.Context
 
-	mu      sync.RWMutex
-	runtime *runtime
-	lastErr error
+	mu          sync.RWMutex
+	runtime     *runtime
+	lastErr     error
+	restarts    int
+	everStarted bool
 }
 
 func newManagedServer(ctx context.Context, sc ServerConfig) *managedServer {
@@ -60,12 +62,19 @@ func (m *managedServer) reload() error {
 
 	m.mu.Lock()
 	old := m.runtime
+	if m.everStarted {
+		m.restarts++
+	}
+	m.everStarted = true
 	m.runtime = rt
 	m.lastErr = nil
 	m.mu.Unlock()
 
 	if old != nil {
 		old.proxy.close()
+		m.mu.Lock()
+		m.restarts += old.proxy.restartCount()
+		m.mu.Unlock()
 	}
 	return nil
 }
@@ -79,22 +88,27 @@ func (m *managedServer) stop() {
 
 	if old != nil {
 		old.proxy.close()
+		m.mu.Lock()
+		m.restarts += old.proxy.restartCount()
+		m.mu.Unlock()
 	}
 }
 
 type serverStatus struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Restarts int    `json:"restarts"`
+	Error    string `json:"error,omitempty"`
 }
 
 func (m *managedServer) status() serverStatus {
 	m.mu.RLock()
 	rt := m.runtime
 	lastErr := m.lastErr
+	restarts := m.restarts
 	m.mu.RUnlock()
 
-	st := serverStatus{Name: m.cfg.Name}
+	st := serverStatus{Name: m.cfg.Name, Restarts: restarts}
 	if rt == nil {
 		st.Status = "stopped"
 		if lastErr != nil {
@@ -102,6 +116,7 @@ func (m *managedServer) status() serverStatus {
 		}
 	} else {
 		st.Status = rt.proxy.status()
+		st.Restarts += rt.proxy.restartCount()
 	}
 	if lastErr != nil {
 		st.Error = lastErr.Error()

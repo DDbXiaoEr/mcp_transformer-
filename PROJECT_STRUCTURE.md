@@ -48,14 +48,16 @@
 - `config.go` — `Config` / `AdminConfig` / `ServerConfig` 结构体；`loadConfig` / `validateServer` /
   `adminPaths` / `validateAdminPath` / `envList`；默认状态/控制路径与监听端口常量。
 - `proxy.go` — 上游 stdio 客户端封装：持有可替换的 `*client.Client`，`monitor` goroutine 监听
-  stderr EOF 检测进程退出并自动重连（指数退避）。`status` 报告 running/down/stopped；
-  `newProxy` / `connect` / `current` / `isClosed` / `status` / `close` / `monitor` / `sleepOrDone`；
+  stderr EOF 检测进程退出并自动重连（指数退避）。`status` 报告 running/down/stopped，
+  `restartCount` 记录自动重连成功次数；`newProxy` / `connect` / `current` / `isClosed` /
+  `status` / `restartCount` / `close` / `monitor` / `sleepOrDone`；
   `ListTools` / `ListResources` / `ListResourceTemplates` / `ListPrompts` / `CallTool` /
   `ReadResource` / `GetPrompt` 转发到当前上游客户端；`namedWriter` 将上游 stderr 写入本进程日志。
 - `runtime.go` — `runtime` / `buildRuntime`：一套可整体替换的“上游 proxy + StreamableHTTPServer handler”
   单元；`registerTools` / `registerResources` / `registerPrompts` 枚举并注册上游能力。
 - `managed.go` — `managedServer` 生命周期封装：持有可替换的 `runtime`，实现 `http.Handler` 以便 mux
-  稳定挂载；`start` / `reload` / `stop` 控制重建/替换/拆除，`status` 报告状态（`serverStatus`）。
+  稳定挂载；`start` / `reload` / `stop` 控制重建/替换/拆除，`status` 报告状态与累计重启次数
+  （`serverStatus.restarts`：自动重连 + 手动 reload/start）。
 - `admin.go` — `manager`（维护全部 managedServer，按 name 索引）暴露 `handleStatus`（GET）与
   `handleControl`（POST：reload/stop/start）两个管理 HTTP API；`writeJSON` JSON 响应助手。
 

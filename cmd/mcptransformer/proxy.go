@@ -32,9 +32,10 @@ type proxy struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.RWMutex
-	client *client.Client
-	closed bool
+	mu       sync.RWMutex
+	client   *client.Client
+	closed   bool
+	restarts int
 
 	wg sync.WaitGroup
 }
@@ -104,6 +105,12 @@ func (p *proxy) status() string {
 	return "running"
 }
 
+func (p *proxy) restartCount() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.restarts
+}
+
 // monitor watches the current client's stderr. When the upstream process
 // dies, stderr hits EOF, io.Copy returns, and we reconnect with backoff.
 func (p *proxy) monitor() {
@@ -147,8 +154,12 @@ func (p *proxy) monitor() {
 				}
 				continue
 			}
+			p.mu.Lock()
+			p.restarts++
+			n := p.restarts
+			p.mu.Unlock()
 			delay = reconnectDelay
-			log.Printf("[%s] reconnected", p.name)
+			log.Printf("[%s] reconnected (restarts=%d)", p.name, n)
 			break
 		}
 	}

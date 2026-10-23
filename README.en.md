@@ -96,12 +96,13 @@ curl -s http://localhost:8081/__admin/status
 ```json
 {
   "servers": [
-    {"name": "listfiles", "status": "running"}
+    {"name": "listfiles", "status": "running", "restarts": 0}
   ]
 }
 ```
 
 `status` values: `running` (connected), `down` (process exited, reconnecting), `stopped` (stopped via control), `error` (failed to start).
+`restarts` is the upstream restart count: successful auto-reconnects, manual `reload`, and `start` after `stop` are counted; the initial start is not.
 
 ### Control
 
