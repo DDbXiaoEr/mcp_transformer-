@@ -11,14 +11,14 @@ import (
 )
 
 // runtime is the fully-built, swappable serving unit for one upstream server:
-// the stdio proxy plus the StreamableHTTPServer handler registered with it.
+// the upstream proxy plus the StreamableHTTPServer handler registered with it.
 type runtime struct {
 	proxy   *proxy
 	handler http.Handler
 }
 
-func buildRuntime(ctx context.Context, sc ServerConfig) (*runtime, error) {
-	upstream, err := newProxy(ctx, sc)
+func buildRuntime(ctx context.Context, sc ServerConfig, httpClient *http.Client) (*runtime, error) {
+	upstream, err := newProxy(ctx, sc, httpClient)
 	if err != nil {
 		return nil, err
 	}

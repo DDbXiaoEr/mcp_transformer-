@@ -6,6 +6,7 @@ admin:
   controlPath: /__admin/control  # 可选，控制 API，默认 /__admin/control
 
 servers:
+  # 上游默认使用 stdio：通过 command/args/env 启动子进程。
   - name: filesystem
     endpoint: /mcp/filesystem
     version: "1.0.0"
@@ -29,3 +30,19 @@ servers:
     endpoint: /mcp/chrome-devtools
     command: npx
     args: ["-y", "chrome-devtools-mcp@latest"]
+
+  # 也可直接桥接已有的 SSE / Streamable HTTP MCP 上游（transport + url）。
+  # url 填完整上游地址，scheme/host/port/path 均可自定义，不要求固定 /sse 或 /mcp。
+  # - name: remote-sse
+  #   endpoint: /mcp/remote-sse            # 本服务对外暴露的路径
+  #   transport: sse
+  #   url: https://example.com/custom/sse  # 上游 SSE 地址（任意路径）
+  #   headers:
+  #     Authorization: "Bearer <token>"
+  #
+  # - name: remote-streamable
+  #   endpoint: /mcp/remote-streamable
+  #   transport: streamablehttp
+  #   url: https://example.com/custom/mcp  # 上游 Streamable HTTP 地址（任意路径）
+  #   headers:
+  #     Authorization: "Bearer <token>"

@@ -45,7 +45,9 @@ func main() {
 		log.Fatalf("admin.statusPath and admin.controlPath must differ")
 	}
 
-	mgr := newManager(ctx, cfg.Servers)
+	// One HTTP client (and therefore one connection pool) is shared by all
+	// SSE / Streamable HTTP upstreams to reuse keep-alive connections.
+	mgr := newManager(ctx, cfg.Servers, newSharedHTTPClient())
 
 	mcpMux := http.NewServeMux()
 	for _, name := range mgr.names() {

@@ -4,7 +4,7 @@
 
 ## Project overview
 
-`mcptransformer` is a Go program that bridges multiple stdio MCP servers into a Streamable HTTP service. It depends on `github.com/mark3labs/mcp-go` and `gopkg.in/yaml.v3`.
+`mcptransformer` is a Go program that bridges multiple stdio / SSE / Streamable HTTP MCP upstreams into a Streamable HTTP service. It depends on `github.com/mark3labs/mcp-go` and `gopkg.in/yaml.v3`.
 
 ## Build & verify
 
@@ -26,8 +26,8 @@ After changing code, always run `go build ./...` (or `make`) to confirm compilat
 
 - `cmd/mcptransformer/` — the bridge service main program, split by responsibility into multiple files of the same package (all `package main`):
   - `main.go` — entry point: loads/validates config, mounts business and admin muxes, graceful shutdown.
-  - `config.go` — config structs, loading and validation, default path/port constants.
-  - `proxy.go` — upstream stdio client wrapper (death detection + exponential-backoff reconnect) and forwarding methods.
+  - `config.go` — config structs, loading and validation, transport normalization, default path/port constants.
+  - `proxy.go` — upstream client wrapper (stdio/SSE/StreamableHTTP dispatch, death detection + exponential-backoff reconnect, shared HTTP connection pool) and forwarding methods.
   - `runtime.go` — a fully swappable unit for one upstream: proxy + StreamableHTTPServer handler, and capability enumeration registration.
   - `managed.go` — `managedServer` lifecycle wrapper (start/reload/stop/status). Status includes `restarts` (successful auto-reconnects + manual reload / start after stop; initial start is not counted).
   - `admin.go` — `manager` plus the status/control admin HTTP API and JSON helpers.
@@ -38,7 +38,12 @@ After changing code, always run `go build ./...` (or `make`) to confirm compilat
 
 ## Key implementation notes
 
-- Upstream connection: `client.NewStdioMCPClient(command, envList, args...)` → `Initialize(...)`.
+- Upstream connection: dispatch on `ServerConfig.Transport`, then `Initialize(...)`:
+  `stdio`→`client.NewStdioMCPClient(command, envList, args...)`;
+  `sse`→`client.NewSSEMCPClient(url, client.WithHeaders(headers), client.WithHTTPClient(shared))`;
+  `streamablehttp`→`client.NewStreamableHttpClient(url, transport.WithHTTPHeaders(headers), transport.WithHTTPBasicClient(shared))`.
+  All HTTP upstreams share one `http.Client` (`newSharedHTTPClient`, a tuned connection pool) to reuse keep-alive connections.
+- Death detection: stdio relies on stderr EOF; SSE/StreamableHTTP rely on `OnConnectionLost` (SSE only) and periodic `Ping` (every 30s, 5s timeout), then reconnect with exponential backoff.
 - Capability enumeration: `ListTools` / `ListResources` / `ListResourceTemplates` / `ListPrompts`, registering the returned `mcp.Tool`/`Resource`/`ResourceTemplate`/`Prompt` directly onto `server.NewMCPServer` (same types, no schema rebuilding).
 - Forwarding handlers: tool→`CallTool`, resource/template→`ReadResource`, prompt→`GetPrompt`.
 - HTTP exposure: `server.NewStreamableHTTPServer(s, server.WithEndpointPath(endpoint))`, mounted on a shared `http.ServeMux`.

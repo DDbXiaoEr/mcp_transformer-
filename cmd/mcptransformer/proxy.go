@@ -6,28 +6,52 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
 const (
-	reconnectDelay    = 500 * time.Millisecond
-	maxReconnectDelay = 5 * time.Second
-	initializeTimeout = 10 * time.Second
+	reconnectDelay      = 500 * time.Millisecond
+	maxReconnectDelay   = 5 * time.Second
+	initializeTimeout   = 10 * time.Second
+	healthCheckInterval = 30 * time.Second
+	healthCheckTimeout  = 5 * time.Second
 )
 
 var errUpstreamDown = errors.New("upstream MCP server is unavailable")
 
-// proxy wraps a stdio MCP client whose underlying process may exit at any
-// time. It owns a swappable *client.Client and a monitor goroutine that
-// detects process death (stderr EOF) and transparently reconnects.
+// newSharedHTTPClient returns an HTTP client whose transport pool is shared by
+// every SSE / Streamable HTTP upstream. Reusing one pool lets keep-alive
+// connections be reused across upstreams instead of each client maintaining
+// its own idle connections.
+func newSharedHTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{}
+	}
+	t := base.Clone()
+	t.MaxIdleConns = 100
+	t.MaxIdleConnsPerHost = 20
+	t.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: t}
+}
+
+// proxy wraps a swappable MCP client to one upstream. The upstream may be a
+// stdio process (detected via stderr EOF) or an SSE / Streamable HTTP server
+// (detected via connection-loss events and periodic pings). A monitor
+// goroutine transparently reconnects with exponential backoff when it dies.
 type proxy struct {
 	name string
 	cfg  ServerConfig
+
+	// httpClient is shared across all HTTP-based upstreams for connection reuse.
+	httpClient *http.Client
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -37,16 +61,22 @@ type proxy struct {
 	closed   bool
 	restarts int
 
+	// lost is signalled when an HTTP-based transport reports a broken
+	// connection (currently only SSE supports this event).
+	lost chan struct{}
+
 	wg sync.WaitGroup
 }
 
-func newProxy(ctx context.Context, sc ServerConfig) (*proxy, error) {
+func newProxy(ctx context.Context, sc ServerConfig, httpClient *http.Client) (*proxy, error) {
 	pctx, cancel := context.WithCancel(ctx)
 	p := &proxy{
-		name:   sc.Name,
-		cfg:    sc,
-		ctx:    pctx,
-		cancel: cancel,
+		name:       sc.Name,
+		cfg:        sc,
+		httpClient: httpClient,
+		ctx:        pctx,
+		cancel:     cancel,
+		lost:       make(chan struct{}, 1),
 	}
 	if err := p.connect(pctx); err != nil {
 		cancel()
@@ -57,12 +87,40 @@ func newProxy(ctx context.Context, sc ServerConfig) (*proxy, error) {
 	return p, nil
 }
 
-// connect spawns a fresh stdio client and performs the MCP handshake,
-// swapping it in as the current client on success.
+// newClient creates a fresh upstream client for the configured transport.
+func (p *proxy) newClient() (*client.Client, error) {
+	switch p.cfg.Transport {
+	case transportStdio:
+		return client.NewStdioMCPClient(p.cfg.Command, envList(p.cfg.Env), p.cfg.Args...)
+	case transportSSE:
+		opts := []transport.ClientOption{client.WithHeaders(p.cfg.Headers)}
+		if p.httpClient != nil {
+			opts = append(opts, client.WithHTTPClient(p.httpClient))
+		}
+		return client.NewSSEMCPClient(p.cfg.URL, opts...)
+	case transportStreamableHTTP:
+		opts := []transport.StreamableHTTPCOption{transport.WithHTTPHeaders(p.cfg.Headers)}
+		if p.httpClient != nil {
+			opts = append(opts, transport.WithHTTPBasicClient(p.httpClient))
+		}
+		return client.NewStreamableHttpClient(p.cfg.URL, opts...)
+	default:
+		return nil, fmt.Errorf("unsupported transport %q", p.cfg.Transport)
+	}
+}
+
+// connect creates a fresh client, performs the MCP handshake, and swaps it in
+// as the current client on success.
 func (p *proxy) connect(ctx context.Context) error {
-	c, err := client.NewStdioMCPClient(p.cfg.Command, envList(p.cfg.Env), p.cfg.Args...)
+	c, err := p.newClient()
 	if err != nil {
-		return fmt.Errorf("start stdio client: %w", err)
+		return fmt.Errorf("create %s client: %w", p.cfg.Transport, err)
+	}
+	// SSE requires Start before Initialize, and the SSE stream is bound to this
+	// context, so pass the long-lived proxy context (not the init timeout).
+	if err := c.Start(ctx); err != nil {
+		_ = c.Close()
+		return fmt.Errorf("start %s transport: %w", p.cfg.Transport, err)
 	}
 	initCtx, cancel := context.WithTimeout(ctx, initializeTimeout)
 	defer cancel()
@@ -74,6 +132,18 @@ func (p *proxy) connect(ctx context.Context) error {
 		_ = c.Close()
 		return fmt.Errorf("initialize: %w", err)
 	}
+
+	// SSE transports can report a dropped event stream immediately; register
+	// the hook here so losses between initialize and the monitor are not missed.
+	if p.cfg.Transport == transportSSE {
+		c.OnConnectionLost(func(err error) {
+			select {
+			case p.lost <- struct{}{}:
+			default:
+			}
+		})
+	}
+
 	p.mu.Lock()
 	p.client = c
 	p.mu.Unlock()
@@ -111,8 +181,10 @@ func (p *proxy) restartCount() int {
 	return p.restarts
 }
 
-// monitor watches the current client's stderr. When the upstream process
-// dies, stderr hits EOF, io.Copy returns, and we reconnect with backoff.
+// monitor watches the current client for a lost upstream and reconnects with
+// exponential backoff. Death detection is transport-specific: stdio relies on
+// stderr EOF, while HTTP-based transports use connection-loss events and
+// periodic pings.
 func (p *proxy) monitor() {
 	defer p.wg.Done()
 	delay := reconnectDelay
@@ -121,25 +193,25 @@ func (p *proxy) monitor() {
 		if c == nil {
 			return
 		}
-		stderr, ok := client.GetStderr(c)
-		if !ok {
+		if !p.waitDisconnect(c) {
 			return
 		}
-		_, _ = io.Copy(&namedWriter{name: p.name}, stderr)
 
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
 			return
 		}
-		p.client = nil
+		if p.client == c {
+			p.client = nil
+		}
 		p.mu.Unlock()
 		_ = c.Close()
 
 		if p.ctx.Err() != nil {
 			return
 		}
-		log.Printf("[%s] upstream exited, reconnecting", p.name)
+		log.Printf("[%s] upstream disconnected, reconnecting", p.name)
 		for {
 			if p.ctx.Err() != nil {
 				return
@@ -161,6 +233,53 @@ func (p *proxy) monitor() {
 			delay = reconnectDelay
 			log.Printf("[%s] reconnected (restarts=%d)", p.name, n)
 			break
+		}
+	}
+}
+
+// waitDisconnect blocks until the given client's upstream is deemed gone.
+// It returns false when the proxy is shutting down.
+func (p *proxy) waitDisconnect(c *client.Client) bool {
+	switch p.cfg.Transport {
+	case transportStdio:
+		stderr, ok := client.GetStderr(c)
+		if !ok {
+			return false
+		}
+		_, _ = io.Copy(&namedWriter{name: p.name}, stderr)
+		return true
+	default:
+		return p.waitHTTPDisconnect(c)
+	}
+}
+
+// waitHTTPDisconnect watches an SSE / Streamable HTTP client for a broken
+// connection. SSE can notify us immediately via OnConnectionLost; for both
+// HTTP transports we also ping periodically to catch silent failures (e.g. a
+// restarted server with an invalidated session).
+func (p *proxy) waitHTTPDisconnect(c *client.Client) bool {
+	// Drop any stale signal left over from a previous connection.
+	select {
+	case <-p.lost:
+	default:
+	}
+
+	ticker := time.NewTicker(healthCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return false
+		case <-p.lost:
+			return true
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(p.ctx, healthCheckTimeout)
+			err := c.Ping(pingCtx)
+			cancel()
+			if err == nil || p.ctx.Err() != nil || errors.Is(err, mcp.ErrMethodNotFound) {
+				continue // healthy, shutting down, or server has no ping support
+			}
+			return true
 		}
 	}
 }

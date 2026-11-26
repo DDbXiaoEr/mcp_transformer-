@@ -2,15 +2,17 @@
 
 [中文](./README.md)
 
-Bridges multiple stdio MCP servers into a **Streamable HTTP** service: launches each stdio subprocess as an upstream MCP client, enumerates its tools / resources / resource templates / prompts, then exposes them via `StreamableHTTPServer` on multiple paths of a single HTTP port.
+Bridges multiple **stdio / SSE / Streamable HTTP** MCP upstreams into a **Streamable HTTP** service: connects to each upstream MCP client (spawns a stdio subprocess, or connects to an existing SSE / Streamable HTTP server), enumerates its tools / resources / resource templates / prompts, then exposes them via `StreamableHTTPServer` on multiple paths of a single HTTP port.
 
 ## Features
 
-- Config-driven: each stdio server maps to one HTTP endpoint.
+- Config-driven: each upstream server maps to one HTTP endpoint.
+- Upstream transport is selectable as `stdio` (default), `sse`, or `streamablehttp`, and can be mixed.
 - Auto-forwards tools, resources, resource templates, and prompts.
 - Single port, multiple paths; session management, SSE, and CORS provided by `mcp-go`.
 - Graceful shutdown: on `SIGINT`/`SIGTERM` closes the HTTP server and terminates all subprocesses.
 - Upstream stderr is forwarded to the process log for easy debugging.
+- All HTTP upstreams share one connection pool, reusing keep-alive connections to reduce resource usage.
 - Admin API: separate status query and runtime control (reload / stop / start) endpoints.
 
 ## Build
@@ -40,7 +42,8 @@ servers:
     endpoint: /mcp/filesystem   # Streamable HTTP endpoint path
     version: "1.0.0"            # optional, server implementation version, default 1.0.0
     protocolVersion: "2025-06-18" # optional, MCP protocol version this endpoint serves (default: negotiate with client)
-    command: npx                # stdio server command
+    transport: stdio            # optional, upstream transport: stdio (default) / sse / streamablehttp
+    command: npx                # stdio upstream command (required when transport=stdio)
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
     env:                        # optional, subprocess environment variables
       LOG_LEVEL: debug
@@ -50,7 +53,26 @@ servers:
     protocolVersion: "2025-06-18"
     command: ./listfiles
     args: ["."]
+
+  # SSE upstream: connects directly, no command/args/env needed
+  - name: remote-sse
+    endpoint: /mcp/remote-sse          # path exposed by this bridge
+    transport: sse
+    url: https://example.com/custom/sse # upstream SSE URL, arbitrary path (no /sse requirement)
+    headers:                    # optional HTTP headers sent with requests (e.g. auth)
+      Authorization: "Bearer <token>"
+
+  # Streamable HTTP upstream
+  - name: remote-streamable
+    endpoint: /mcp/remote-streamable
+    transport: streamablehttp
+    url: https://example.com/custom/mcp # upstream Streamable HTTP URL, arbitrary path
 ```
+
+> With `transport=stdio`, `command` is required; with `transport=sse|streamablehttp`, `url`
+> (http/https) is required. `url` is the **full upstream address**: scheme/host/port/path are all
+> user-defined, and no fixed `/sse` or `/mcp` suffix is assumed. `headers` is optional. All HTTP
+> upstreams share one connection pool, so keep-alive connections are reused.
 
 ## Run
 

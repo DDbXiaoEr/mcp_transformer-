@@ -12,8 +12,9 @@ import (
 // mux can keep a stable registration while the underlying handler is swapped
 // out by reload/stop/start operations.
 type managedServer struct {
-	cfg ServerConfig
-	ctx context.Context
+	cfg        ServerConfig
+	ctx        context.Context
+	httpClient *http.Client
 
 	mu          sync.RWMutex
 	runtime     *runtime
@@ -22,8 +23,8 @@ type managedServer struct {
 	everStarted bool
 }
 
-func newManagedServer(ctx context.Context, sc ServerConfig) *managedServer {
-	return &managedServer{cfg: sc, ctx: ctx}
+func newManagedServer(ctx context.Context, sc ServerConfig, httpClient *http.Client) *managedServer {
+	return &managedServer{cfg: sc, ctx: ctx, httpClient: httpClient}
 }
 
 func (m *managedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +53,7 @@ func (m *managedServer) start() error {
 // reload rebuilds the upstream connection and re-enumerates capabilities,
 // then atomically swaps in the new handler and tears down the old one.
 func (m *managedServer) reload() error {
-	rt, err := buildRuntime(m.ctx, m.cfg)
+	rt, err := buildRuntime(m.ctx, m.cfg, m.httpClient)
 	if err != nil {
 		m.mu.Lock()
 		m.lastErr = err

@@ -15,10 +15,10 @@ type manager struct {
 	order   []string
 }
 
-func newManager(ctx context.Context, servers []ServerConfig) *manager {
+func newManager(ctx context.Context, servers []ServerConfig, httpClient *http.Client) *manager {
 	m := &manager{servers: map[string]*managedServer{}}
 	for _, sc := range servers {
-		m.servers[sc.Name] = newManagedServer(ctx, sc)
+		m.servers[sc.Name] = newManagedServer(ctx, sc, httpClient)
 		m.order = append(m.order, sc.Name)
 	}
 	return m

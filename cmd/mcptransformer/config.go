@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -22,14 +23,24 @@ type AdminConfig struct {
 	ControlPath string `yaml:"controlPath"`
 }
 
+// 上游传输类型。默认为 stdio，兼容原有配置。
+const (
+	transportStdio          = "stdio"
+	transportSSE            = "sse"
+	transportStreamableHTTP = "streamablehttp"
+)
+
 type ServerConfig struct {
 	Name            string            `yaml:"name"`
 	Endpoint        string            `yaml:"endpoint"`
 	Version         string            `yaml:"version"`
 	ProtocolVersion string            `yaml:"protocolVersion"`
-	Command         string            `yaml:"command"`
-	Args            []string          `yaml:"args"`
-	Env             map[string]string `yaml:"env"`
+	Transport       string            `yaml:"transport"` // stdio（默认）/ sse / streamablehttp
+	Command         string            `yaml:"command"`   // stdio：启动命令
+	Args            []string          `yaml:"args"`      // stdio：命令参数
+	Env             map[string]string `yaml:"env"`       // stdio：子进程环境变量
+	URL             string            `yaml:"url"`       // sse / streamablehttp：上游地址
+	Headers         map[string]string `yaml:"headers"`   // sse / streamablehttp：请求头（如鉴权）
 }
 
 const (
@@ -51,15 +62,34 @@ func loadConfig(path string) (*Config, error) {
 	if len(cfg.Servers) == 0 {
 		return nil, fmt.Errorf("no servers configured")
 	}
+	for i := range cfg.Servers {
+		t := normalizeTransport(cfg.Servers[i].Transport)
+		if t == "" {
+			return nil, fmt.Errorf("server %q: unsupported transport %q (valid: %s, %s, %s)",
+				cfg.Servers[i].Name, cfg.Servers[i].Transport, transportStdio, transportSSE, transportStreamableHTTP)
+		}
+		cfg.Servers[i].Transport = t
+	}
 	return &cfg, nil
+}
+
+// normalizeTransport 接受若干别名并返回规范化的传输名；空值视为 stdio。
+func normalizeTransport(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "", "stdio":
+		return transportStdio
+	case "sse":
+		return transportSSE
+	case "streamablehttp", "streamable-http", "streamable_http":
+		return transportStreamableHTTP
+	default:
+		return ""
+	}
 }
 
 func validateServer(sc *ServerConfig) error {
 	if sc.Name == "" {
 		return fmt.Errorf("name is required")
-	}
-	if sc.Command == "" {
-		return fmt.Errorf("command is required")
 	}
 	if sc.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
@@ -69,6 +99,29 @@ func validateServer(sc *ServerConfig) error {
 	}
 	if sc.ProtocolVersion != "" && !slices.Contains(mcp.ValidProtocolVersions, sc.ProtocolVersion) {
 		return fmt.Errorf("unsupported protocolVersion %q (valid: %s)", sc.ProtocolVersion, strings.Join(mcp.ValidProtocolVersions, ", "))
+	}
+
+	switch sc.Transport {
+	case transportStdio:
+		if sc.Command == "" {
+			return fmt.Errorf("command is required for stdio transport")
+		}
+	case transportSSE, transportStreamableHTTP:
+		if sc.URL == "" {
+			return fmt.Errorf("url is required for %s transport", sc.Transport)
+		}
+		u, err := url.Parse(sc.URL)
+		if err != nil {
+			return fmt.Errorf("invalid url: %w", err)
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("url must use http or https scheme")
+		}
+		if u.Host == "" {
+			return fmt.Errorf("url must include a host")
+		}
+	default:
+		return fmt.Errorf("unsupported transport %q", sc.Transport)
 	}
 	return nil
 }

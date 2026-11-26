@@ -206,7 +206,7 @@
 const i18n = {
   zh: {
     title: "mcptransformer 配置生成器",
-    desc: "生成用于把 stdio MCP 服务器桥接为 Streamable HTTP 服务的 config.yaml（纯本地运行，无任何上传）",
+    desc: "生成用于把 stdio / SSE / Streamable HTTP MCP 上游桥接为 Streamable HTTP 服务的 config.yaml（纯本地运行，无任何上传）",
     globalSettings: "全局设置",
     listenPort: "MCP 业务端口 listen",
     adminSettings: "Admin 管理设置（可选）",
@@ -229,9 +229,17 @@ const i18n = {
     versionLabel: "version（server 实现版本，默认 1.0.0）",
     protocolVersionLabel: "protocolVersion（对外固定协议版本）",
     defaultProtocol: "默认（跟随客户端协商）",
-    commandLabel: "command *",
-    argsLabel: "args（每行一个参数）",
-    envLabel: "env（每行一个 KEY=VALUE）",
+    transportLabel: "上游传输 transport",
+    transportStdio: "stdio（启动子进程）",
+    transportSSE: "SSE",
+    transportStreamableHTTP: "Streamable HTTP",
+    commandLabel: "command *（stdio）",
+    argsLabel: "args（每行一个参数，仅 stdio）",
+    envLabel: "env（每行一个 KEY=VALUE，仅 stdio）",
+    urlLabel: "url *（上游 MCP 地址，路径可自定义）",
+    urlHint: "填写完整地址，scheme/host/port/路径均由你决定，例如 https://example.com/custom/sse（SSE）或 https://example.com/custom/mcp（Streamable HTTP）。",
+    headersLabel: "headers（每行一个 KEY=VALUE，随请求发送）",
+    headersHint: "可选，常用于 Bearer Token 等鉴权头。",
     noServers: "还没有服务器，点击下方\"添加服务器\"。",
     copied: "已复制到剪贴板",
     noServersYaml: "（暂无服务器）",
@@ -243,7 +251,7 @@ const i18n = {
   },
   en: {
     title: "mcptransformer Config Generator",
-    desc: "Generate config.yaml for bridging stdio MCP servers to Streamable HTTP services (runs locally, no uploads)",
+    desc: "Generate config.yaml for bridging stdio / SSE / Streamable HTTP MCP upstreams to Streamable HTTP services (runs locally, no uploads)",
     globalSettings: "Global Settings",
     listenPort: "MCP business port listen",
     adminSettings: "Admin Settings (Optional)",
@@ -266,9 +274,17 @@ const i18n = {
     versionLabel: "version (server implementation version, default 1.0.0)",
     protocolVersionLabel: "protocolVersion (fixed protocol version)",
     defaultProtocol: "Default (negotiate with client)",
-    commandLabel: "command *",
-    argsLabel: "args (one argument per line)",
-    envLabel: "env (one KEY=VALUE per line)",
+    transportLabel: "Upstream transport",
+    transportStdio: "stdio (spawn subprocess)",
+    transportSSE: "SSE",
+    transportStreamableHTTP: "Streamable HTTP",
+    commandLabel: "command * (stdio)",
+    argsLabel: "args (one argument per line, stdio only)",
+    envLabel: "env (one KEY=VALUE per line, stdio only)",
+    urlLabel: "url * (upstream MCP URL, arbitrary path)",
+    urlHint: "Enter the full URL; scheme/host/port/path are all up to you, e.g. https://example.com/custom/sse (SSE) or https://example.com/custom/mcp (Streamable HTTP).",
+    headersLabel: "headers (one KEY=VALUE per line, sent with requests)",
+    headersHint: "Optional, commonly used for Bearer tokens or other auth headers.",
     noServers: "No servers yet. Click \"Add Server\" below.",
     copied: "Copied to clipboard",
     noServersYaml: "(no servers)",
@@ -314,9 +330,12 @@ let servers = [
     endpoint: "/mcp/listfiles",
     version: "",
     protocolVersion: "2025-06-18",
+    transport: "stdio",
     command: "./listfiles",
     args: ["."],
     env: {},
+    url: "",
+    headers: {},
   },
 ];
 
@@ -360,11 +379,16 @@ function parseEnv(text) {
   return env;
 }
 
+// headers 与 env 的格式相同（每行 KEY=VALUE）。
+const parseHeaders = parseEnv;
+
 // ---- rendering ----
 function serverCard(i, s) {
   const t = i18n[currentLang];
+  const transport = s.transport || "stdio";
   const argsText = (s.args || []).join("\n");
   const envLines = Object.entries(s.env || {}).map(([k, v]) => k + "=" + v);
+  const headerLines = Object.entries(s.headers || {}).map(([k, v]) => k + "=" + v);
   const protoOpts = [["", t.defaultProtocol]]
     .concat(VALID_PROTOCOL_VERSIONS.map(v => [v, v]))
     .map(([val, label]) => {
@@ -372,6 +396,30 @@ function serverCard(i, s) {
       return '<option value="' + val + '"' + sel + ">" + label + "</option>";
     })
     .join("");
+  const transportOpts = [
+    ["stdio", t.transportStdio],
+    ["sse", t.transportSSE],
+    ["streamablehttp", t.transportStreamableHTTP],
+  ].map(([val, label]) => {
+    const sel = val === transport ? " selected" : "";
+    return '<option value="' + val + '"' + sel + ">" + label + "</option>";
+  }).join("");
+
+  const stdioFields =
+    '<label>' + t.commandLabel + '</label>' +
+    '<input type="text" data-f="command" value="' + esc(s.command) + '" oninput="onField(' + i + ')" placeholder="' + (currentLang === 'zh' ? '如 npx' : 'e.g. npx') + '">' +
+    '<label>' + t.argsLabel + '</label>' +
+    '<textarea data-f="args" oninput="onField(' + i + ')" placeholder="-y&#10;@modelcontextprotocol/server-filesystem">' + esc(argsText) + "</textarea>" +
+    '<label>' + t.envLabel + '</label>' +
+    '<textarea data-f="env" oninput="onField(' + i + ')" placeholder="LOG_LEVEL=debug">' + esc(envLines.join("\n")) + "</textarea>";
+
+  const httpFields =
+    '<label>' + t.urlLabel + '</label>' +
+    '<input type="text" data-f="url" value="' + esc(s.url) + '" oninput="onField(' + i + ')" placeholder="https://example.com/your/mcp/path">' +
+    '<div class="hint">' + t.urlHint + '</div>' +
+    '<label>' + t.headersLabel + '</label>' +
+    '<textarea data-f="headers" oninput="onField(' + i + ')" placeholder="Authorization=Bearer ...">' + esc(headerLines.join("\n")) + "</textarea>" +
+    '<div class="hint">' + t.headersHint + '</div>';
 
   return '<div class="card" data-idx="' + i + '">' +
     '<div class="server-head">' +
@@ -393,6 +441,8 @@ function serverCard(i, s) {
         '<input type="text" data-f="endpoint" value="' + esc(s.endpoint) + '" oninput="onField(' + i + ')" placeholder="' + (currentLang === 'zh' ? '如 /mcp/listfiles' : 'e.g. /mcp/listfiles') + '">' +
       '</div>' +
     '</div>' +
+    '<label>' + t.transportLabel + '</label>' +
+    '<select data-f="transport" onchange="onTransport(' + i + ')">' + transportOpts + '</select>' +
     '<div class="row">' +
       '<div>' +
         '<label>' + t.versionLabel + '</label>' +
@@ -403,12 +453,7 @@ function serverCard(i, s) {
         '<select data-f="protocolVersion" onchange="onField(' + i + ')">' + protoOpts + "</select>" +
       '</div>' +
     '</div>' +
-    '<label>' + t.commandLabel + '</label>' +
-    '<input type="text" data-f="command" value="' + esc(s.command) + '" oninput="onField(' + i + ')" placeholder="' + (currentLang === 'zh' ? '如 npx' : 'e.g. npx') + '">' +
-    '<label>' + t.argsLabel + '</label>' +
-    '<textarea data-f="args" oninput="onField(' + i + ')" placeholder="-y&#10;@modelcontextprotocol/server-filesystem">' + esc(argsText) + "</textarea>" +
-    '<label>' + t.envLabel + '</label>' +
-    '<textarea data-f="env" oninput="onField(' + i + ')" placeholder="LOG_LEVEL=debug">' + esc(envLines.join("\n")) + "</textarea>" +
+    (transport === "stdio" ? stdioFields : httpFields) +
   "</div>";
 }
 
@@ -431,19 +476,43 @@ function renderServers() {
 
 function onField(i) {
   const card = document.querySelector('#servers [data-idx="' + i + '"]');
+  if (!card) return;
   const s = servers[i];
-  s.name = card.querySelector('[data-f="name"]').value.trim();
-  s.endpoint = card.querySelector('[data-f="endpoint"]').value.trim();
-  s.version = card.querySelector('[data-f="version"]').value.trim();
-  s.protocolVersion = card.querySelector('[data-f="protocolVersion"]').value;
-  s.command = card.querySelector('[data-f="command"]').value.trim();
-  s.args = parseArgs(card.querySelector('[data-f="args"]').value);
-  s.env = parseEnv(card.querySelector('[data-f="env"]').value);
+  const val = f => {
+    const el = card.querySelector('[data-f="' + f + '"]');
+    return el ? el.value : "";
+  };
+  s.name = val("name").trim();
+  s.endpoint = val("endpoint").trim();
+  s.version = val("version").trim();
+  s.protocolVersion = val("protocolVersion");
+  if (card.querySelector('[data-f="command"]')) {
+    s.command = val("command").trim();
+    s.args = parseArgs(val("args"));
+    s.env = parseEnv(val("env"));
+  }
+  if (card.querySelector('[data-f="url"]')) {
+    s.url = val("url").trim();
+    s.headers = parseHeaders(val("headers"));
+  }
   update();
 }
 
+// 切换上游传输时重新渲染卡片，以显示 stdio 或 HTTP 对应的字段。
+function onTransport(i) {
+  const card = document.querySelector('#servers [data-idx="' + i + '"]');
+  if (!card) return;
+  const s = servers[i];
+  s.transport = card.querySelector('[data-f="transport"]').value;
+  onField(i);
+  renderServers();
+}
+
 function addServer() {
-  servers.push({ name: "", endpoint: "", version: "", protocolVersion: "", command: "", args: [], env: {} });
+  servers.push({
+    name: "", endpoint: "", version: "", protocolVersion: "",
+    transport: "stdio", command: "", args: [], env: {}, url: "", headers: {},
+  });
   renderServers();
 }
 function removeServer(i) {
@@ -484,18 +553,29 @@ function generate() {
     lines.push("  # " + i18n[currentLang].noServersYaml);
   }
   servers.forEach(s => {
+    const transport = s.transport || "stdio";
     lines.push("  - name: " + yamlStr(s.name || ""));
     lines.push("    endpoint: " + yamlStr(s.endpoint || ""));
     if (s.version) lines.push("    version: " + yamlStr(s.version));
     if (s.protocolVersion) lines.push("    protocolVersion: " + yamlStr(s.protocolVersion));
-    lines.push("    command: " + yamlStr(s.command || ""));
-    if (s.args && s.args.length) {
-      lines.push("    args: [" + s.args.map(a => quoteYaml(a)).join(", ") + "]");
-    }
-    const envKeys = Object.keys(s.env || {});
-    if (envKeys.length) {
-      lines.push("    env:");
-      for (const k of envKeys) lines.push("      " + yamlStr(k) + ": " + yamlStr(s.env[k]));
+    if (transport !== "stdio") {
+      lines.push("    transport: " + yamlStr(transport));
+      lines.push("    url: " + yamlStr(s.url || ""));
+      const headerKeys = Object.keys(s.headers || {});
+      if (headerKeys.length) {
+        lines.push("    headers:");
+        for (const k of headerKeys) lines.push("      " + yamlStr(k) + ": " + yamlStr(s.headers[k]));
+      }
+    } else {
+      lines.push("    command: " + yamlStr(s.command || ""));
+      if (s.args && s.args.length) {
+        lines.push("    args: [" + s.args.map(a => quoteYaml(a)).join(", ") + "]");
+      }
+      const envKeys = Object.keys(s.env || {});
+      if (envKeys.length) {
+        lines.push("    env:");
+        for (const k of envKeys) lines.push("      " + yamlStr(k) + ": " + yamlStr(s.env[k]));
+      }
     }
   });
   return lines.join("\n") + "\n";
@@ -571,10 +651,15 @@ function validate() {
     if (!card) return;
     const nameEl = card.querySelector('[data-f="name"]');
     const epEl = card.querySelector('[data-f="endpoint"]');
+    if (nameEl) nameEl.classList.toggle("invalid", !nameEl.value.trim());
+    if (epEl) epEl.classList.toggle("invalid", !epEl.value.trim() || !epEl.value.trim().startsWith("/"));
     const cmdEl = card.querySelector('[data-f="command"]');
-    nameEl.classList.toggle("invalid", !nameEl.value.trim());
-    epEl.classList.toggle("invalid", !epEl.value.trim() || !epEl.value.trim().startsWith("/"));
-    cmdEl.classList.toggle("invalid", !cmdEl.value.trim());
+    if (cmdEl) cmdEl.classList.toggle("invalid", !cmdEl.value.trim());
+    const urlEl = card.querySelector('[data-f="url"]');
+    if (urlEl) {
+      const v = urlEl.value.trim();
+      urlEl.classList.toggle("invalid", !/^https?:\/\/\S+$/i.test(v));
+    }
   });
 }
 

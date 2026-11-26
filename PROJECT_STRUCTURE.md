@@ -36,8 +36,8 @@
   `config.yaml`；`make vet` / `make test` / `make clean`。
 - `go.mod` — module `mcptransformer`，go 1.25.5。直接依赖 `github.com/mark3labs/mcp-go v0.58.0`、
   `gopkg.in/yaml.v3 v3.0.1`。
-- `config.yaml` — 示例配置，`servers` 每项对应一个 HTTP `endpoint`（字段说明见 `README.md`）。
-- `configgen.html` — 静态 HTML 页面，用于可视化生成 `config.yaml`，不参与构建/运行。
+- `config.yaml` — 示例配置，`servers` 每项对应一个 HTTP `endpoint`；上游可为 stdio / sse / streamablehttp（字段说明见 `README.md`）。
+- `configgen.html` — 静态 HTML 页面，用于可视化生成 `config.yaml`（支持选择上游传输），不参与构建/运行。
 
 ### cmd/mcptransformer/ — 桥接服务主程序
 
@@ -45,19 +45,22 @@
 
 - `main.go` — `main`：解析配置 → 校验 server 与 admin 路径 → 逐个 `managedServer.start` → 挂业务
   `mcpMux` 与 `adminMux`（独立 `listen` / `admin.listen` 端口，同地址时合并）→ `ListenAndServe` → 优雅退出。
-- `config.go` — `Config` / `AdminConfig` / `ServerConfig` 结构体；`loadConfig` / `validateServer` /
-  `adminPaths` / `validateAdminPath` / `envList`；默认状态/控制路径与监听端口常量。
-- `proxy.go` — 上游 stdio 客户端封装：持有可替换的 `*client.Client`，`monitor` goroutine 监听
-  stderr EOF 检测进程退出并自动重连（指数退避）。`status` 报告 running/down/stopped，
-  `restartCount` 记录自动重连成功次数；`newProxy` / `connect` / `current` / `isClosed` /
-  `status` / `restartCount` / `close` / `monitor` / `sleepOrDone`；
+- `config.go` — `Config` / `AdminConfig` / `ServerConfig` 结构体（含 `transport` / `url` / `headers`）；
+  `loadConfig` / `normalizeTransport` / `validateServer` / `adminPaths` / `validateAdminPath` / `envList`；
+  传输类型常量（stdio/sse/streamablehttp）与默认状态/控制路径、监听端口常量。
+- `proxy.go` — 上游客户端封装：持有可替换的 `*client.Client`，按 `transport` 分派创建
+  stdio / SSE / StreamableHTTP 客户端；所有 HTTP 上游共享一个 `http.Client`（`newSharedHTTPClient`）。
+  `monitor` 依传输做断线检测（stdio 监听 stderr EOF；HTTP 用 `OnConnectionLost` + 周期 `Ping`）并自动
+  重连（指数退避）。`status` 报告 running/down/stopped，`restartCount` 记录自动重连成功次数；
+  `newProxy` / `newClient` / `connect` / `current` / `isClosed` / `status` / `restartCount` / `close` /
+  `monitor` / `waitDisconnect` / `waitHTTPDisconnect` / `sleepOrDone`；
   `ListTools` / `ListResources` / `ListResourceTemplates` / `ListPrompts` / `CallTool` /
   `ReadResource` / `GetPrompt` 转发到当前上游客户端；`namedWriter` 将上游 stderr 写入本进程日志。
 - `runtime.go` — `runtime` / `buildRuntime`：一套可整体替换的“上游 proxy + StreamableHTTPServer handler”
   单元；`registerTools` / `registerResources` / `registerPrompts` 枚举并注册上游能力。
-- `managed.go` — `managedServer` 生命周期封装：持有可替换的 `runtime`，实现 `http.Handler` 以便 mux
-  稳定挂载；`start` / `reload` / `stop` 控制重建/替换/拆除，`status` 报告状态与累计重启次数
-  （`serverStatus.restarts`：自动重连 + 手动 reload/start）。
+- `managed.go` — `managedServer` 生命周期封装：持有可替换的 `runtime` 与共享 `httpClient`，实现
+  `http.Handler` 以便 mux 稳定挂载；`start` / `reload` / `stop` 控制重建/替换/拆除，`status` 报告状态
+  与累计重启次数（`serverStatus.restarts`：自动重连 + 手动 reload/start）。
 - `admin.go` — `manager`（维护全部 managedServer，按 name 索引）暴露 `handleStatus`（GET）与
   `handleControl`（POST：reload/stop/start）两个管理 HTTP API；`writeJSON` JSON 响应助手。
 

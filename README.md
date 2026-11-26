@@ -2,15 +2,17 @@
 
 [English](./README.en.md)
 
-把多个 stdio 的 MCP 服务器桥接为 **Streamable HTTP** 服务：启动 stdio 子进程作为上游 MCP 客户端，枚举其 tools / resources / resource templates / prompts，再通过 `StreamableHTTPServer` 暴露到同一个 HTTP 端口的多个 path 上。
+把多个 **stdio / SSE / Streamable HTTP** 的 MCP 上游桥接为 **Streamable HTTP** 服务：连接上游 MCP 客户端（启动 stdio 子进程，或直接连接已有的 SSE / Streamable HTTP 服务），枚举其 tools / resources / resource templates / prompts，再通过 `StreamableHTTPServer` 暴露到同一个 HTTP 端口的多个 path 上。
 
 ## 功能
 
-- 配置文件驱动：每个 stdio 服务器对应一个 HTTP endpoint。
+- 配置文件驱动：每个上游服务器对应一个 HTTP endpoint。
+- 上游传输可选 `stdio`（默认）、`sse`、`streamablehttp`，可混用。
 - 自动转发 tools、resources、resource templates、prompts 调用。
 - 单端口多 path 挂载，session 管理、SSE、CORS 由 `mcp-go` 提供。
 - 优雅退出：`SIGINT`/`SIGTERM` 时关闭 HTTP 服务并结束所有子进程。
 - 上游 stderr 转发到本进程日志，便于排障。
+- 所有 HTTP 上游共享同一个连接池，复用 keep-alive 连接以降低资源消耗。
 - 管理 API：独立的状态查询与运行期控制（reload / stop / start）接口。
 
 ## 构建
@@ -40,7 +42,8 @@ servers:
     endpoint: /mcp/filesystem   # Streamable HTTP 端点路径
     version: "1.0.0"            # 可选，server 实现版本，默认 1.0.0
     protocolVersion: "2025-06-18" # 可选，端点固定服务的 MCP 协议版本（默认跟随客户端协商）
-    command: npx                # stdio 服务器命令
+    transport: stdio            # 可选，upstream 传输：stdio（默认）/ sse / streamablehttp
+    command: npx                # stdio 上游命令（transport=stdio 时必填）
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
     env:                        # 可选，子进程环境变量
       LOG_LEVEL: debug
@@ -50,7 +53,25 @@ servers:
     protocolVersion: "2025-06-18"
     command: ./listfiles
     args: ["."]
+
+  # SSE 上游：直接连接已有服务，无需 command/args/env
+  - name: remote-sse
+    endpoint: /mcp/remote-sse          # 本服务对外暴露的路径
+    transport: sse
+    url: https://example.com/custom/sse # 上游 SSE 地址，路径任意，不要求 /sse
+    headers:                    # 可选，随请求发送的 HTTP 头（如鉴权）
+      Authorization: "Bearer <token>"
+
+  # Streamable HTTP 上游
+  - name: remote-streamable
+    endpoint: /mcp/remote-streamable
+    transport: streamablehttp
+    url: https://example.com/custom/mcp # 上游 Streamable HTTP 地址，路径任意
 ```
+
+> `transport=stdio` 时必填 `command`；`transport=sse|streamablehttp` 时必填 `url`（http/https），
+> `url` 为**完整上游地址**，scheme/host/port/路径均可自定义，不要求固定的 `/sse` 或 `/mcp`。
+> `headers` 可选。所有 HTTP 上游共享同一个连接池，keep-alive 连接会被复用。
 
 ## 运行
 
